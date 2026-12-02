@@ -245,10 +245,24 @@ print("        main params: {}".format(get_parameters_num(learner.params)))
 print("        rnd  params: {}".format(
     get_parameters_num(learner.multi_rnd.parameters())))
 
+def clone_params(module):
+    return [p.detach().clone() for p in module.parameters()]
+
+
+def params_equal(left, right):
+    return all(th.equal(a, b) for a, b in zip(left, right))
+
+
+local_predictor_before = clone_params(learner.multi_rnd.rnd_local.predictor)
+local_target_before = clone_params(learner.multi_rnd.rnd_local.target)
+local_predictor_history = []
+
 print("\n[1] three consecutive train steps")
 try:
     for step in range(3):
         learner.train(batch, t_env=1000 * (step + 1), episode_num=step)
+        local_predictor_history.append(
+            clone_params(learner.multi_rnd.rnd_local.predictor))
         print("        step {}: loss={:.4f} u_mean={:.3f} n_extra={} rnd={:.4f}".format(
             step, float(learner.L_td), learner.u_mean, learner.n_extra,
             float(learner.rnd_loss)))
@@ -259,25 +273,56 @@ except Exception as exc:
     check("train() runs without error", False, repr(exc))
 
 print("\n[2] RND update cadence")
+check("local predictor unchanged before interval",
+      params_equal(local_predictor_before, local_predictor_history[0]))
+check("local predictor updates on second train",
+      not params_equal(local_predictor_history[0], local_predictor_history[1]))
+check("local target remains frozen",
+      params_equal(local_target_before,
+                   clone_params(learner.multi_rnd.rnd_local.target)))
+
 learner.multi_rnd.update_freq = 0
 flags = [learner.multi_rnd.should_update() for _ in range(4)]
 check("interval=2 toggles on the second call", flags == [False, True, False, True], flags)
 
-print("\n[3] logged statistics")
+print("\n[3] transition-level extra TD masks")
+u = th.tensor([
+    [[0, 0, 0], [1, 0, 0], [3, 1, 0], [9, 9, 9]],
+    [[0, 0, 0], [2, 2, 1], [0, 0, 0], [9, 9, 9]],
+])
+transition_u = learner.build_transition_update_counts(u)
+expected_u = th.tensor([[[0], [1], [3]], [[0], [2], [0]]])
+check("agent counts reduce with max and drop bootstrap",
+      th.equal(transition_u, expected_u), transition_u)
+mask_1 = learner.build_extra_td_mask(transition_u, 1)
+mask_2 = learner.build_extra_td_mask(transition_u, 2)
+mask_3 = learner.build_extra_td_mask(transition_u, 3)
+check("repeat 1 selects exactly U>=1", int(mask_1.sum()) == 3, mask_1)
+check("repeat 2 selects exactly U>=2", int(mask_2.sum()) == 2, mask_2)
+check("repeat 3 selects exactly U>=3", int(mask_3.sum()) == 1, mask_3)
+
+print("\n[4] logged statistics")
 expected = {"loss_td", "u_mean", "u_max", "n_extra", "s_com_mean", "s_ind_mean",
             "s_loc_mean", "rnd_loss", "att_vis_mean"}
 missing = expected - set(logger.values)
 check("expected keys logged", not missing, "missing {}".format(missing))
 print("        keys: {}".format(sorted(logger.values)))
 
-print("\n[4] U and weights are sane")
+print("\n[5] U and weights are sane")
 check("u_mean within [0,3]", 0.0 <= learner.u_mean <= 3.0, learner.u_mean)
 check("n_extra within [0,max_extra]",
       0 <= learner.n_extra <= args.max_extra_training, learner.n_extra)
 
-print("\n[5] gradients")
-check("RND params got gradient",
-      any(p.grad is not None for p in learner.multi_rnd.parameters()))
+print("\n[6] gradients")
+check("common predictor got gradient",
+      any(p.grad is not None
+          for p in learner.multi_rnd.rnd_common.predictor.parameters()))
+check("individual predictor got gradient",
+      any(p.grad is not None
+          for p in learner.multi_rnd.rnd_individual.predictor.parameters()))
+check("local predictor got gradient",
+      any(p.grad is not None
+          for p in learner.multi_rnd.rnd_local.predictor.parameters()))
 check("main params got gradient",
       any(p.grad is not None for p in learner.params))
 

@@ -120,33 +120,45 @@ class TriQLearner:
         mask[:, 1:] = mask[:, 1:] * (1 - terminated[:, :-1])
         avail_actions = batch["avail_actions"]
 
+        # Decide the RND cadence before the forward pass. On update steps the
+        # Local predictor graph must stay alive; on other steps its errors can
+        # be evaluated without gradients.
+        update_rnd = self.multi_rnd.should_update()
+
         # 1. 标准 TD。顺带收集每步的 Local RND 误差（标量，不是整份特征）
         L_td, grad_norm, local_errors = self._td_step(
             batch, rewards, actions, terminated, mask, avail_actions,
-            per_weight, branch_weights=None, collect_loc_error=True)
+            per_weight, branch_weights=None, collect_loc_error=True,
+            local_rnd_requires_grad=update_rnd)
 
         # 2. 三路误差与 RND 更新
         errors = self._rnd_errors(batch, local_errors)
-        if self.multi_rnd.should_update():
+        if update_rnd:
             self.rnd_loss_details = self._update_rnd(batch, errors)
 
         # 3. 分数、额外更新次数、三路权重
         valid = batch["filled"][:, :, 0].float().unsqueeze(-1)  # [B, T, 1]
-        scores = self.multi_rnd.scores(errors, mask=valid)
+        # Novelty scheduling is control flow, not an optimisation objective.
+        # Detaching here also lets an RND update free its graph immediately.
+        score_errors = {k: v.detach() for k, v in errors.items()}
+        scores = self.multi_rnd.scores(score_errors, mask=valid)
         update_counts = self.multi_rnd.update_counts(
             scores, max_extra=getattr(self.args, 'max_extra_training', 3))
         weights = self.multi_rnd.branch_weights(scores)  # [B, T, N, 3]
 
         self._record_novelty_stats(scores, update_counts, weights, valid, obs=batch["obs"])
 
-        # 4. 额外 TD：先递减再训练，次数等于 batch 内最大计数
-        n_extra = 0
-        while update_counts.max() > 0:
-            update_counts = update_counts - (update_counts > 0).long()
+        # 4. 额外 TD。Mixer produces one joint value per transition, so reduce
+        # the agent-level U with max_i, then mask each repetition separately.
+        transition_counts = self.build_transition_update_counts(update_counts)
+        n_extra = int(transition_counts.max().item())
+        for repeat in range(1, n_extra + 1):
+            extra_td_mask = self.build_extra_td_mask(
+                transition_counts, repeat, dtype=mask.dtype)
             self._td_step(
                 batch, rewards, actions, terminated, mask, avail_actions,
-                per_weight, branch_weights=weights, collect_loc_error=False)
-            n_extra += 1
+                per_weight, branch_weights=weights, collect_loc_error=False,
+                extra_td_mask=extra_td_mask)
         self.n_extra = n_extra
 
         # 5. 更新目标网络
@@ -201,8 +213,33 @@ class TriQLearner:
     # ------------------------------------------------------------------
     # TD
     # ------------------------------------------------------------------
+    @staticmethod
+    def build_transition_update_counts(update_counts):
+        """Reduce agent-level ``U[B,T,N]`` to joint-transition counts.
+
+        The final timestep is a bootstrap state and has no current TD error.
+        Taking ``max_i`` preserves a novel event from any participating agent
+        without pretending that a mixed joint value has an agent-wise loss.
+        """
+        if update_counts.dim() != 3:
+            raise ValueError(
+                "update_counts must be [batch, time, agents], got {}"
+                .format(tuple(update_counts.shape)))
+        if update_counts.size(1) < 2:
+            raise ValueError("update_counts needs at least two timesteps")
+        return update_counts[:, :-1].max(dim=-1, keepdim=True).values
+
+    @staticmethod
+    def build_extra_td_mask(transition_counts, repeat, dtype=None):
+        """Mask transitions whose reuse count reaches this repetition."""
+        if repeat < 1:
+            raise ValueError("repeat must start at 1")
+        result = transition_counts >= repeat
+        return result.to(dtype=dtype) if dtype is not None else result
+
     def _td_step(self, batch, rewards, actions, terminated, mask, avail_actions,
-                 per_weight, branch_weights=None, collect_loc_error=False):
+                 per_weight, branch_weights=None, collect_loc_error=False,
+                 local_rnd_requires_grad=False, extra_td_mask=None):
         """One full TD update.
 
         Args:
@@ -210,6 +247,10 @@ class TriQLearner:
             collect_loc_error: when true, evaluate the Local RND error at each
                 timestep from the detached attention feature. Accumulating
                 scalars avoids keeping ``[B, T, N, hidden]`` resident.
+            local_rnd_requires_grad: retain the Local predictor graph on an RND
+                update step. The attention feature itself is always detached.
+            extra_td_mask: optional ``[B,T-1,1]`` transition mask for one
+                repetition of novelty-driven extra TD.
 
         Returns:
             ``(loss, grad_norm, local_errors)`` where ``local_errors`` is
@@ -231,8 +272,13 @@ class TriQLearner:
                     raise RuntimeError(
                         "mac.last_c is None; the controller did not cache the "
                         "attention feature.")
-                local_errors.append(
-                    self.multi_rnd.local_errors(c_t.detach()).detach())
+                c_detached = c_t.detach()
+                if local_rnd_requires_grad:
+                    local_error = self.multi_rnd.local_errors(c_detached)
+                else:
+                    with th.no_grad():
+                        local_error = self.multi_rnd.local_errors(c_detached)
+                local_errors.append(local_error)
 
         mac_out = th.stack(mac_out, dim=1)
         if collect_loc_error:
@@ -273,14 +319,24 @@ class TriQLearner:
         td_error = (chosen_action_qvals - targets.detach())
         td_error2 = 0.5 * td_error.pow(2)
 
-        mask = mask.expand_as(td_error2)
-        masked_td_error = td_error2 * mask
+        effective_mask = mask
+        if extra_td_mask is not None:
+            if extra_td_mask.shape != mask.shape:
+                raise ValueError(
+                    "extra_td_mask shape {} does not match TD mask {}"
+                    .format(tuple(extra_td_mask.shape), tuple(mask.shape)))
+            effective_mask = effective_mask * extra_td_mask.to(
+                device=mask.device, dtype=mask.dtype)
+
+        effective_mask = effective_mask.expand_as(td_error2)
+        masked_td_error = td_error2 * effective_mask
 
         if self.use_per:
             per_weight = th.from_numpy(per_weight).unsqueeze(-1).to(device=self.device)
             masked_td_error = masked_td_error.sum(1) * per_weight
 
-        loss = L_td = masked_td_error.sum() / mask.sum()
+        loss = L_td = (
+            masked_td_error.sum() / effective_mask.sum().clamp(min=1.0))
 
         self.optimiser.zero_grad()
         loss.backward()
