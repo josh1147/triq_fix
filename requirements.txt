@@ -53,16 +53,12 @@ scipy
 torch
 
 # --- experiment framework ------------------------------------------------
-<<<<<<< HEAD
 sacred==0.8.7
-=======
-sacred==0.8.2
 # sacred 0.8.2 imports pkg_resources, which setuptools 81 removed. `uv venv`
 # creates environments without setuptools at all, so this line is doing double
 # duty: it provides pkg_resources and keeps it below the removal.
 # Symptom if missing: "ModuleNotFoundError: No module named 'pkg_resources'".
 setuptools<81
->>>>>>> origin/main
 cloudpickle
 pyyaml
 absl-py
