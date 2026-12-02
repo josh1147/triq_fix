@@ -35,7 +35,7 @@ scipy
 torch
 
 # --- experiment framework ------------------------------------------------
-sacred==0.8.2
+sacred==0.8.7
 cloudpickle
 pyyaml
 absl-py

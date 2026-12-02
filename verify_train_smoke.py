@@ -51,9 +51,9 @@ def make_pkg(name, path):
 # empty package objects instead of importing the real ones.
 for pkg, sub in (
     ('modules', 'modules'),
-    ('modules.layer', r'modules\layer'),
-    ('modules.mixers', r'modules\mixers'),
-    ('modules.agents', r'modules\agents'),
+    ('modules.layer', 'modules/layer'),
+    ('modules.mixers', 'modules/mixers'),
+    ('modules.agents', 'modules/agents'),
     ('utils', 'utils'),
     ('components', 'components'),
     ('controllers', 'controllers'),
@@ -68,15 +68,15 @@ sys.modules['envs'] = make_pkg('envs', os.path.join(SRC, 'envs'))
 sys.modules['envs.matrix_game'] = mg
 
 # real helper modules
-load('utils.th_utils', os.path.join(SRC, r'utils\th_utils.py'))
-rl_utils = load('utils.rl_utils', os.path.join(SRC, r'utils\rl_utils.py'))
-spatial = load('utils.spatial_utils', os.path.join(SRC, r'utils\spatial_utils.py'))
+load('utils.th_utils', os.path.join(SRC, 'utils/th_utils.py'))
+rl_utils = load('utils.rl_utils', os.path.join(SRC, 'utils/rl_utils.py'))
+spatial = load('utils.spatial_utils', os.path.join(SRC, 'utils/spatial_utils.py'))
 episode_buffer = load('components.episode_buffer',
-                      os.path.join(SRC, r'components\episode_buffer.py'))
+                      os.path.join(SRC, 'components/episode_buffer.py'))
 
 # mixers
-load('modules.mixers.nmix', os.path.join(SRC, r'modules\mixers\nmix.py'))
-load('modules.mixers.vdn', os.path.join(SRC, r'modules\mixers\vdn.py'))
+load('modules.mixers.nmix', os.path.join(SRC, 'modules/mixers/nmix.py'))
+load('modules.mixers.vdn', os.path.join(SRC, 'modules/mixers/vdn.py'))
 
 # qatten may import further deps; stub it since mixer='qmix'
 qatten = types.ModuleType('modules.mixers.qatten')
@@ -84,12 +84,12 @@ qatten.QattenMixer = object
 sys.modules['modules.mixers.qatten'] = qatten
 
 # rnd layers
-load('modules.layer.rnd', os.path.join(SRC, r'modules\layer\rnd.py'))
+load('modules.layer.rnd', os.path.join(SRC, 'modules/layer/rnd.py'))
 load('modules.layer.surrounding_attention',
-     os.path.join(SRC, r'modules\layer\surrounding_attention.py'))
-load('modules.layer.multi_rnd', os.path.join(SRC, r'modules\layer\multi_rnd.py'))
+     os.path.join(SRC, 'modules/layer/surrounding_attention.py'))
+load('modules.layer.multi_rnd', os.path.join(SRC, 'modules/layer/multi_rnd.py'))
 load('modules.agents.triq_rnn_agent',
-     os.path.join(SRC, r'modules\agents\triq_rnn_agent.py'))
+     os.path.join(SRC, 'modules/agents/triq_rnn_agent.py'))
 
 # controllers: basic_controller imports action selectors
 acts = types.ModuleType('components.action_selectors')
@@ -129,8 +129,8 @@ agents_pkg = sys.modules['modules.agents']
 agents_pkg.REGISTRY = {'triq_rnn': sys.modules['modules.agents.triq_rnn_agent'].TriQRNNAgent}
 
 load('controllers.triq_controller',
-     os.path.join(SRC, r'controllers\triq_controller.py'))
-load('learners.triq_learner', os.path.join(SRC, r'learners\triq_learner.py'))
+     os.path.join(SRC, 'controllers/triq_controller.py'))
+load('learners.triq_learner', os.path.join(SRC, 'learners/triq_learner.py'))
 
 EpisodeBatch = episode_buffer.EpisodeBatch
 TriQMAC = sys.modules['controllers.triq_controller'].TriQMAC

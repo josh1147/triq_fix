@@ -53,6 +53,15 @@ def build_visibility_and_distance_masks_from_obs(obs_batch, args, sight_range: f
     if obs_last_action:
         ally_base_size += n_actions
 
+    # 每个队友的真实宽度直接由环境发布的观测切片计算，避免混淆
+    # 控制器的 obs_last_action 与 SC2 原始观测的 obs_last_action。
+    ally_slots = n_agents - 1
+    if ally_slots <= 0 or slices["ally"] % ally_slots != 0:
+        raise ValueError(
+            "Ally segment {} cannot be split across {} allies"
+            .format(slices["ally"], ally_slots))
+    ally_base_size = slices["ally"] // ally_slots
+
     ally_start = slices["move"] + slices["enemy"]
     if ally_base_size <= 0 or slices["ally"] % ally_base_size != 0:
         raise ValueError(
