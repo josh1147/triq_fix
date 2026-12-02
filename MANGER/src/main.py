@@ -57,6 +57,11 @@ def _get_config(params, arg_name, subfolder):
 
 def recursive_dict_update(d, u):
     for k, v in u.items():
+<<<<<<< HEAD
+=======
+        # collections.Mapping was removed in Python 3.10; collections.abc.Mapping
+        # is the supported spelling and works on 3.3+.
+>>>>>>> origin/main
         if isinstance(v, collections.abc.Mapping):
             d[k] = recursive_dict_update(d.get(k, {}), v)
         else:
